@@ -547,4 +547,9 @@ class AppsRepository {
             Log.e(TAG, "Error updating APK order: ${e.message}")
         }
     }
+    fun openSharedResources(context: android.content.Context, packageName: String) {
+        if (packageName.isNotBlank()) {
+            top.niunaijun.blackboxa.view.apps.SharedResourcesActivity.start(context, packageName)
+        }
+    }
 }
