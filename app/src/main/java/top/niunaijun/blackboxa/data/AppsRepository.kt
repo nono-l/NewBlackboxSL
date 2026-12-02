@@ -1,5 +1,8 @@
 package top.niunaijun.blackboxa.data
 
+import top.niunaijun.blackbox.core.env.BEnvironment
+import top.niunaijun.blackboxa.util.AsyncResourceShareOptimizer
+
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.util.Log
@@ -20,6 +23,12 @@ class AppsRepository {
     val TAG: String = "AppsRepository"
     private var mInstalledList = mutableListOf<AppInfo>()
 
+    companion object {
+        @Volatile
+        private var lastLaunchedPkg: String? = null
+        @Volatile
+        private var lastLaunchedUserId: Int = -1
+    }
     
     private fun safeLoadAppLabel(applicationInfo: ApplicationInfo): String {
         return try {
@@ -163,7 +172,17 @@ class AppsRepository {
 
     fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
         try {
-            
+            // 直前に起動していたクローンのリソースをバックグラウンドで自動収集
+            val prevPkg = lastLaunchedPkg
+            val prevUid = lastLaunchedUserId
+            if (prevPkg != null && prevUid >= 0) {
+                val prevUserDir = BEnvironment.getDataDir(prevPkg, prevUid)
+                val prevSharedDir = File(BlackBoxCore.getContext().filesDir.parentFile, "virtual_shared/$prevPkg")
+                AsyncResourceShareOptimizer.scheduleCollectInBackground(prevUserDir, prevSharedDir)
+                lastLaunchedPkg = null
+                lastLaunchedUserId = -1
+            }            
+
             if (MemoryManager.isMemoryCritical()) {
                 Log.w(
                         TAG,
@@ -426,8 +445,30 @@ class AppsRepository {
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
         try {
-            val result = BlackBoxCore.get().launchApk(packageName, userId)
-            launchLiveData.postValue(result)
+            val sharedDataDir = File(BlackBoxCore.getContext().filesDir.parentFile, "virtual_shared/$packageName")
+
+            // 直前に別のクローンを起動していた場合、先にバックグラウンド収集を予約
+            val prevPkg = lastLaunchedPkg
+            val prevUid = lastLaunchedUserId
+            if (prevPkg != null && prevUid >= 0 && (prevPkg != packageName || prevUid != userId)) {
+                val prevUserDir = BEnvironment.getDataDir(prevPkg, prevUid)
+                val prevSharedDir = File(BlackBoxCore.getContext().filesDir.parentFile, "virtual_shared/$prevPkg")
+                AsyncResourceShareOptimizer.scheduleCollectInBackground(prevUserDir, prevSharedDir)
+            }
+
+            // 今回起動するクローンへ共有リソースを差分リンク同期してから起動
+            val userDataDir = BEnvironment.getDataDir(packageName, userId)
+            AsyncResourceShareOptimizer.prepareAndLaunch(userDataDir, sharedDataDir) {
+                try {
+                    lastLaunchedPkg = packageName
+                    lastLaunchedUserId = userId
+                    val result = BlackBoxCore.get().launchApk(packageName, userId)
+                    launchLiveData.postValue(result)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error launching APK: ${e.message}")
+                    launchLiveData.postValue(false)
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error launching APK: ${e.message}")
             launchLiveData.postValue(false)
