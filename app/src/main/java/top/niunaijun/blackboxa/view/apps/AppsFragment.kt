@@ -30,6 +30,7 @@ import top.niunaijun.blackboxa.view.base.LoadingActivity
 import top.niunaijun.blackboxa.view.main.MainActivity
 import java.util.*
 import kotlin.math.abs
+import top.niunaijun.blackboxa.view.apps.SharedResourcesActivity
 
 
 
@@ -358,6 +359,9 @@ class AppsFragment : Fragment() {
 
                                     R.id.app_shortcut -> {
                                         ShortcutUtil.createShortcut(requireContext(), userID, data)
+                                    }
+                                    R.id.app_shared_resources -> {
+                                    SharedResourcesActivity.start(requireContext(), data.packageName)
                                     }
                                 }
                                 return@setOnMenuItemClickListener true

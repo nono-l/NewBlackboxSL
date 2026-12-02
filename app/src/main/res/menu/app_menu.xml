@@ -7,4 +7,7 @@
 
     <item android:id="@+id/app_remove" android:title="@string/app_remove"/>
     <item android:id="@+id/app_shortcut" android:title="@string/app_shortcut"/>
+    <item
+    android:id="@+id/app_shared_resources"
+    android:title="共有リソースを表示" />
 </menu>
