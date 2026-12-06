@@ -24,7 +24,8 @@ object AsyncResourceShareOptimizer {
     private const val INDEX_FILE_NAME = ".share_index"
     private const val OFFSET_FILE_NAME = ".synced_offset"
 
-    private const val MIN_SHARE_SIZE_BYTES = 512L * 1024L
+    // アセットの拡張子に一致し、かつこのサイズ以上のファイルだけを共有する
+    private const val MIN_SHARE_SIZE_BYTES = 64L * 1024L
     private const val SYNC_TIMEOUT_SECONDS = 30L
     private const val RECENTLY_MODIFIED_MS = 10L * 60L * 1000L
 
@@ -41,8 +42,11 @@ object AsyncResourceShareOptimizer {
         "account", "user", "login", "auth", "token", "session", "cookie", "save", "pref", "player"
     )
 
-    private val FORCE_RESOURCE_EXTS = setOf(
-        ".bundle", ".unity3d", ".pak", ".obb", ".acb", ".awb", ".usm", ".mp4", ".ogg", ".wav"
+    // 共有対象にするアセットの拡張子（ここに無いものは共有しない）
+    private val ASSET_EXTS = setOf(
+        ".bundle", ".unity3d", ".assetbundle", ".pak", ".obb",
+        ".acb", ".awb", ".usm", ".cpk", ".bank",
+        ".mp4", ".webm", ".ogg", ".wav", ".mp3", ".m4a"
     )
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -118,6 +122,7 @@ object AsyncResourceShareOptimizer {
                 val relativePath = String(raw.toByteArray(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8).trim()
                 if (relativePath.isEmpty()) continue
 
+                if (relativePath.split('/').any { it == ".." }) continue
                 val sharedFile = File(sharedDataDir, relativePath)
                 if (!sharedFile.exists()) continue
 
@@ -169,9 +174,8 @@ object AsyncResourceShareOptimizer {
         for (kw in EXCLUDED_KEYWORDS) {
             if (name.contains(kw)) return false
         }
-        for (ext in FORCE_RESOURCE_EXTS) {
-            if (name.endsWith(ext)) return true
-        }
+        // 「大きいファイルなら何でも共有」はしない（セーブデータ等を巻き込むため）
+        if (ASSET_EXTS.none { name.endsWith(it) }) return false
         return file.length() >= MIN_SHARE_SIZE_BYTES
     }
 
@@ -262,14 +266,29 @@ object AsyncResourceShareOptimizer {
         return total
     }
 
+    /**
+     * クローン側にファイルが無いときだけリンクを作る。
+     * 既にファイルがある場合は、共有ファイルと中身が同じときだけリンクに置き換え、
+     * 違うとき（そのクローン固有のデータ）はそのまま残す。
+     */
     private fun ensureSymlink(sharedFile: File, userFile: File) {
         try {
             if (isSymlink(userFile)) {
-                val target = Os.readlink(userFile.absolutePath)
-                if (sharedFile.absolutePath == target) return
-                userFile.delete()
-            } else if (userFile.exists()) {
-                userFile.delete()
+                // 既にリンク（共有済み、またはアプリ自身が作ったもの）なら触らない
+                return
+            }
+            if (userFile.exists()) {
+                if (!userFile.isFile || !sameContent(userFile, sharedFile)) return
+                val backup = File(userFile.parentFile, userFile.name + ".bbx_bak")
+                if (!userFile.renameTo(backup)) return
+                try {
+                    Os.symlink(sharedFile.absolutePath, userFile.absolutePath)
+                    backup.delete()
+                } catch (e: Exception) {
+                    backup.renameTo(userFile)
+                    throw e
+                }
+                return
             }
 
             userFile.parentFile?.let { if (!it.exists()) it.mkdirs() }

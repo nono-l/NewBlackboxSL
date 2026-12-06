@@ -29,6 +29,10 @@ public class SessionCacheManager {
         public String stagingPath;
         public boolean cacheHit;
         public boolean adopted;
+        public boolean autoShared;
+        public String etag;
+        public String lastModified;
+        public String contentType;
         public long timestamp;
 
         public JSONObject toJson() throws Exception {
@@ -42,6 +46,10 @@ public class SessionCacheManager {
             o.put("stagingPath", stagingPath != null ? stagingPath : JSONObject.NULL);
             o.put("cacheHit", cacheHit);
             o.put("adopted", adopted);
+            o.put("autoShared", autoShared);
+            o.put("etag", etag != null ? etag : "");
+            o.put("lastModified", lastModified != null ? lastModified : "");
+            o.put("contentType", contentType != null ? contentType : "");
             o.put("timestamp", timestamp);
             return o;
         }
@@ -57,6 +65,10 @@ public class SessionCacheManager {
             r.stagingPath = o.isNull("stagingPath") ? null : o.optString("stagingPath");
             r.cacheHit = o.optBoolean("cacheHit", false);
             r.adopted = o.optBoolean("adopted", false);
+            r.autoShared = o.optBoolean("autoShared", false);
+            r.etag = o.optString("etag", "");
+            r.lastModified = o.optString("lastModified", "");
+            r.contentType = o.optString("contentType", "");
             r.timestamp = o.optLong("timestamp", 0L);
             return r;
         }
@@ -126,6 +138,32 @@ public class SessionCacheManager {
         File pkgDir = new File(getRootDir(), "adopted/" + packageName);
         if (!pkgDir.exists()) pkgDir.mkdirs();
         return new File(pkgDir, sha256(normalizedKey) + ".dat");
+    }
+
+    /** 共有キャッシュのメタ情報。HTTPS をキャッシュから返すときの変更確認 (ETag 等) に使う */
+    public static File getAdoptedMetaFile(String packageName, String normalizedKey) {
+        File pkgDir = new File(getRootDir(), "adopted/" + packageName);
+        if (!pkgDir.exists()) pkgDir.mkdirs();
+        return new File(pkgDir, sha256(normalizedKey) + ".meta");
+    }
+
+    private static void writeAdoptedMeta(RequestRecord rec) {
+        File meta = getAdoptedMetaFile(rec.packageName, rec.normalizedKey);
+        File tmp = new File(meta.getPath() + ".tmp");
+        try (FileWriter fw = new FileWriter(tmp, false)) {
+            fw.write("url: " + headerSafe(rec.fullUrl) + "\n");
+            fw.write("etag: " + headerSafe(rec.etag) + "\n");
+            fw.write("last-modified: " + headerSafe(rec.lastModified) + "\n");
+            fw.write("content-type: " + headerSafe(rec.contentType) + "\n");
+        } catch (IOException e) {
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(meta)) tmp.delete();
+    }
+
+    private static String headerSafe(String s) {
+        return s == null ? "" : s.replace("\r", "").replace("\n", "");
     }
 
     public static File getSessionDir(String sessionId) {
@@ -209,9 +247,14 @@ public class SessionCacheManager {
             if (selectedRequestIds.contains(rec.requestId) && rec.stagingPath != null) {
                 File src = new File(rec.stagingPath);
                 if (!src.exists()) continue;
+                if (!isSafeName(rec.packageName)) continue;
                 File dst = getAdoptedFile(rec.packageName, rec.normalizedKey);
+                File meta = getAdoptedMetaFile(rec.packageName, rec.normalizedKey);
+                // 中身を差し替える間に古いメタ情報で配信されないよう、先にメタを消す
+                if (meta.exists()) meta.delete();
                 if (dst.exists()) dst.delete();
                 if (src.renameTo(dst)) {
+                    writeAdoptedMeta(rec);
                     rec.adopted = true;
                     rec.stagingPath = null;
                     adopted++;

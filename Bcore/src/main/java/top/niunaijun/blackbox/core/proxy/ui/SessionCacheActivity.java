@@ -87,7 +87,7 @@ public class SessionCacheActivity extends Activity {
             }
             int count = SessionCacheManager.adoptSelectedRequests(mCurrentSessionId, mSelectedRequestIds);
             mSelectedRequestIds.clear();
-            Toast.makeText(this, count + " 件を共有キャッシュに採用しました（キャッシュからの配信は HTTP 通信のみ。HTTPS は記録のみ）", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, count + " 件を共有キャッシュに採用しました（HTTPS はサーバーが ETag / Last-Modified を返すものだけ配信されます）", Toast.LENGTH_LONG).show();
             showSessionDetail(mCurrentSessionId);
         });
 
@@ -214,6 +214,10 @@ public class SessionCacheActivity extends Activity {
                 badge.setText("HIT (高速配信)");
                 badge.setBackgroundColor(Color.parseColor("#DCFCE7"));
                 badge.setTextColor(Color.parseColor("#15803D"));
+            } else if (rec.adopted && rec.autoShared) {
+                badge.setText("自動共有");
+                badge.setBackgroundColor(Color.parseColor("#E0E7FF"));
+                badge.setTextColor(Color.parseColor("#4338CA"));
             } else if (rec.adopted) {
                 badge.setText("採用済み");
                 badge.setBackgroundColor(Color.parseColor("#DBEAFE"));
