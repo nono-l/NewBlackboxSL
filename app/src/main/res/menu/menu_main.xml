@@ -9,6 +9,12 @@
             app:showAsAction="never" />
 
     <item
+        android:id="@+id/main_session_cache"
+        android:icon="@android:drawable/ic_menu_save"
+        android:title="通信キャッシュ管理"
+        app:showAsAction="ifRoom" />
+
+    <item
         android:id="@+id/fake_location"
         android:title="@string/fake_location"
         app:showAsAction="never" />

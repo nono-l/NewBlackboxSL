@@ -15,6 +15,7 @@ import com.afollestad.materialdialogs.MaterialDialog
 import com.afollestad.materialdialogs.input.input
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackboxa.R
+import top.niunaijun.blackbox.core.proxy.ui.SessionCacheActivity
 import top.niunaijun.blackboxa.app.App
 import top.niunaijun.blackboxa.app.AppManager
 import top.niunaijun.blackboxa.databinding.ActivityMainBinding
@@ -412,6 +413,10 @@ class MainActivity : LoadingActivity() {
                 }
                 R.id.main_setting -> {
                     SettingActivity.start(this)
+                }
+                R.id.main_session_cache -> {
+                    SessionCacheActivity.start(this)
+                    return true
                 }
                 R.id.main_tg -> {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/newblackboxa"))

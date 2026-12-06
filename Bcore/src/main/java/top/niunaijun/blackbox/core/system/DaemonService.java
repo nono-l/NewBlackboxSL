@@ -14,6 +14,9 @@ import androidx.core.app.NotificationCompat;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
+import top.niunaijun.blackbox.core.proxy.SessionCacheProxyServer;
+import top.niunaijun.blackbox.core.proxy.ui.SessionCacheActivity;
+import android.app.PendingIntent;
 
 
 public class DaemonService extends Service {
@@ -32,6 +35,7 @@ public class DaemonService extends Service {
     public void onCreate() {
         super.onCreate();
         Log.d(TAG, "DaemonService onCreate");
+        SessionCacheProxyServer.get().start(18888);
         
         
         if (BuildCompat.isOreo()) {
@@ -121,6 +125,7 @@ public class DaemonService extends Service {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("BlackBox Core")
                 .setContentText("Core services are running")
+                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, SessionCacheActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
