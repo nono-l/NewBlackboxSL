@@ -34,7 +34,7 @@ public class NativeCore {
 
     public static native void hideXposed();
 
-    public static native void setSessionInfo(String token, String sessionId, String packageName, boolean enable);
+    public static native void setSessionInfo(String token, String sessionId, String packageName, String rootDir, boolean enable);
 
     public static native boolean disableHiddenApi();
     

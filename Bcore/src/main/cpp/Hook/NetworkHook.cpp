@@ -1,4 +1,5 @@
 #include "NetworkHook.h"
+#include "TlsHook.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -29,12 +30,19 @@ static std::string jstringToStd(JNIEnv *env, jstring s) {
 extern "C" JNIEXPORT void JNICALL
 Java_top_niunaijun_blackbox_core_NativeCore_setSessionInfo(
         JNIEnv *env, jclass clazz, jstring token, jstring sessionId, jstring packageName,
-        jboolean enable) {
+        jstring rootDir, jboolean enable) {
     // 先に無効化してから値を差し替え、最後に有効化する（他スレッドからの参照対策）
     g_proxy_enabled = false;
     g_token = jstringToStd(env, token);
     g_session_id = jstringToStd(env, sessionId);
     g_package_name = jstringToStd(env, packageName);
+    std::string root = jstringToStd(env, rootDir);
+
+    // HTTPS は TLS ライブラリのフックで平文を記録する（証明書は差し替えない）
+    TlsHook::configure(g_session_id, g_package_name, root, enable);
+    if (enable) TlsHook::ensureInstalled();
+
+    // 平文 HTTP (80番) だけをローカルプロキシ経由にする
     g_proxy_enabled = enable && !g_token.empty();
 }
 
@@ -79,7 +87,13 @@ static int fake_connect(int sockfd, const struct sockaddr *addr, socklen_t addrl
         return orig_connect(sockfd, addr, addrlen);
     }
     uint32_t ip = ntohl(targetIp.s_addr);
-    if ((ip >> 24) == 127 || (port != 80 && port != 443)) {
+    if (port == 443) {
+        // HTTPS は横取りしない。TLS フックが未設置なら、ここで設置を試みる
+        // （この時点では通信ライブラリが読み込み済みのことが多い）
+        if (TlsHook::isEnabled()) TlsHook::ensureInstalled();
+        return orig_connect(sockfd, addr, addrlen);
+    }
+    if ((ip >> 24) == 127 || port != 80) {
         return orig_connect(sockfd, addr, addrlen);
     }
 

@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
-import javax.net.ssl.*;
 
 public class SessionCacheProxyServer {
 
@@ -16,7 +15,9 @@ public class SessionCacheProxyServer {
     // 中継時に転送しないヘッダー（ホップ間ヘッダーと、HttpURLConnection 側で管理するもの）
     private static final Set<String> SKIP_REQUEST_HEADERS = new HashSet<>(Arrays.asList(
             "host", "connection", "proxy-connection", "keep-alive", "content-length",
-            "transfer-encoding", "te", "upgrade"));
+            "transfer-encoding", "te", "upgrade",
+            // 圧縮されたまま保存すると、キャッシュから返すときに中身が壊れるため、無圧縮で受け取る
+            "accept-encoding"));
     private static final Set<String> SKIP_RESPONSE_HEADERS = new HashSet<>(Arrays.asList(
             "transfer-encoding", "connection", "keep-alive", "proxy-connection"));
 
@@ -77,30 +78,10 @@ public class SessionCacheProxyServer {
             if (lastColon <= 0) return;
             String targetIp = parts[4].substring(0, lastColon);
             int targetPort = Integer.parseInt(parts[4].substring(lastColon + 1));
-            if (targetPort != 80 && targetPort != 443) return;
-
-            if (targetPort == 443) {
-                handleHttpsTunnel(sock, rawIn, rawOut, sessionId, packageName, targetIp, targetPort);
-            } else {
-                handleHttpStream(rawIn, rawOut, sessionId, packageName, targetIp, false);
-            }
+            // HTTPS は横取りしない（TlsHook で記録する）。ここに来るのは平文 HTTP のみ
+            if (targetPort != 80) return;
+            handleHttpStream(rawIn, rawOut, sessionId, packageName, targetIp, false);
         } catch (Exception ignored) {}
-    }
-
-    private void handleHttpsTunnel(Socket rawSock, InputStream rawIn, OutputStream rawOut,
-                                   String sessionId, String packageName, String targetIp, int targetPort) throws Exception {
-        SSLSocketFactory ssf = LocalMitmCertManager.getSocketFactory();
-        if (ssf == null) {
-            try (Socket remote = new Socket(targetIp, targetPort)) {
-                pipeBidirectional(rawIn, rawOut, remote.getInputStream(), remote.getOutputStream());
-            }
-            return;
-        }
-        SSLSocket sslClient = (SSLSocket) ssf.createSocket(rawSock, rawSock.getInetAddress().getHostAddress(), rawSock.getPort(), true);
-        sslClient.setUseClientMode(false);
-        sslClient.startHandshake();
-        handleHttpStream(sslClient.getInputStream(), sslClient.getOutputStream(),
-                sessionId, packageName, targetIp, true);
     }
 
     private void handleHttpStream(InputStream in, OutputStream out,
@@ -353,20 +334,5 @@ public class SessionCacheProxyServer {
         }
         if (b == -1 && baos.size() == 0) return null;
         return baos.toString(StandardCharsets.ISO_8859_1.name());
-    }
-
-    private void pipeBidirectional(InputStream inA, OutputStream outA, InputStream inB, OutputStream outB) {
-        mExecutor.execute(() -> {
-            try {
-                byte[] buf = new byte[32768];
-                int n;
-                while ((n = inA.read(buf)) != -1) { outB.write(buf, 0, n); outB.flush(); }
-            } catch (Exception ignored) {}
-        });
-        try {
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = inB.read(buf)) != -1) { outA.write(buf, 0, n); outA.flush(); }
-        } catch (Exception ignored) {}
     }
 }

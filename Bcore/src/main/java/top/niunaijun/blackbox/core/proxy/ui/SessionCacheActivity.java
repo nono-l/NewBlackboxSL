@@ -63,8 +63,8 @@ public class SessionCacheActivity extends Activity {
         cbProxyToggle.setOnCheckedChangeListener((v, isChecked) -> {
             SessionCacheManager.setProxyEnabled(isChecked);
             Toast.makeText(this, isChecked
-                    ? "プロキシ記録を有効化しました（次回起動したアプリから適用。HTTPSが使えなくなるアプリがあります）"
-                    : "プロキシ記録を停止しました（次回起動したアプリから適用）", Toast.LENGTH_LONG).show();
+                    ? "通信記録を有効化しました（次回起動したアプリから適用）"
+                    : "通信記録を停止しました（次回起動したアプリから適用）", Toast.LENGTH_LONG).show();
         });
 
         btnBack.setOnClickListener(v -> handleBackNavigation());
@@ -87,7 +87,7 @@ public class SessionCacheActivity extends Activity {
             }
             int count = SessionCacheManager.adoptSelectedRequests(mCurrentSessionId, mSelectedRequestIds);
             mSelectedRequestIds.clear();
-            Toast.makeText(this, count + " 件を共有キャッシュに採用しました", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, count + " 件を共有キャッシュに採用しました（キャッシュからの配信は HTTP 通信のみ。HTTPS は記録のみ）", Toast.LENGTH_LONG).show();
             showSessionDetail(mCurrentSessionId);
         });
 

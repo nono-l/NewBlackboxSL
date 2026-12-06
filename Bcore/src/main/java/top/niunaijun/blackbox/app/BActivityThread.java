@@ -67,12 +67,9 @@ import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.proxy.SessionCacheManager;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
-import javax.net.ssl.*;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -1356,26 +1353,8 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (token == null) return;
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String sessionId = ts + "_" + packageName + "_u" + userId;
-        NativeCore.setSessionInfo(token, sessionId, packageName, true);
-        // 注意: 証明書検証を無効化するのはプロキシ有効時のみ。
-        // ピン留めや独自TrustManagerを使うアプリはこの設定でもHTTPS通信に失敗する。
-        installGuestTrustAllSsl();
-    }
-
-    private void installGuestTrustAllSsl() {
-        try {
-            TrustManager[] trustAllCerts = new TrustManager[]{
-                new X509TrustManager() {
-                    public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                    public void checkClientTrusted(X509Certificate[] certs, String authType) {}
-                    public void checkServerTrusted(X509Certificate[] certs, String authType) {}
-                }
-            };
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, trustAllCerts, new SecureRandom());
-            SSLContext.setDefault(sc);
-            HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
-            HttpsURLConnection.setDefaultHostnameVerifier((hostname, session) -> true);
-        } catch (Exception ignored) {}
+        NativeCore.setSessionInfo(token, sessionId, packageName,
+                SessionCacheManager.getRootDir().getAbsolutePath(), true);
+        // HTTPS は TLS ライブラリのフックで平文を記録するため、証明書の差し替えや検証の無効化は行わない
     }
 }
