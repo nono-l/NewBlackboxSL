@@ -62,7 +62,9 @@ public class SessionCacheActivity extends Activity {
         cbProxyToggle.setChecked(SessionCacheManager.isProxyEnabled());
         cbProxyToggle.setOnCheckedChangeListener((v, isChecked) -> {
             SessionCacheManager.setProxyEnabled(isChecked);
-            Toast.makeText(this, isChecked ? "プロキシ記録を有効化しました" : "プロキシ記録を停止しました", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, isChecked
+                    ? "プロキシ記録を有効化しました（次回起動したアプリから適用。HTTPSが使えなくなるアプリがあります）"
+                    : "プロキシ記録を停止しました（次回起動したアプリから適用）", Toast.LENGTH_LONG).show();
         });
 
         btnBack.setOnClickListener(v -> handleBackNavigation());

@@ -3,11 +3,22 @@ package top.niunaijun.blackbox.core.proxy;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
 
 public class SessionCacheProxyServer {
+
+    private static final int MAX_LINE_LENGTH = 16 * 1024;
+    private static final int MAX_HEADER_COUNT = 200;
+
+    // 中継時に転送しないヘッダー（ホップ間ヘッダーと、HttpURLConnection 側で管理するもの）
+    private static final Set<String> SKIP_REQUEST_HEADERS = new HashSet<>(Arrays.asList(
+            "host", "connection", "proxy-connection", "keep-alive", "content-length",
+            "transfer-encoding", "te", "upgrade"));
+    private static final Set<String> SKIP_RESPONSE_HEADERS = new HashSet<>(Arrays.asList(
+            "transfer-encoding", "connection", "keep-alive", "proxy-connection"));
 
     private static final SessionCacheProxyServer sInstance = new SessionCacheProxyServer();
     private final ExecutorService mExecutor = Executors.newCachedThreadPool();
@@ -31,6 +42,7 @@ public class SessionCacheProxyServer {
                     mExecutor.execute(() -> handleClient(client));
                 }
             } catch (Exception ignored) {
+            } finally {
                 mRunning = false;
             }
         });
@@ -41,28 +53,43 @@ public class SessionCacheProxyServer {
              InputStream rawIn = sock.getInputStream();
              OutputStream rawOut = sock.getOutputStream()) {
 
+            sock.setSoTimeout(60_000);
             String preamble = readLineAscii(rawIn);
             if (preamble == null || !preamble.startsWith("BBX-SESSION ")) return;
             String[] parts = preamble.split(" ");
-            if (parts.length < 4) return;
+            if (parts.length != 5) return;
+            sock.setSoTimeout(0); // 以降は長時間接続（ストリーミング等）を切らない
 
-            String sessionId = parts[1];
-            String packageName = parts[2];
-            int lastColon = parts[3].lastIndexOf(':');
-            String targetIp = parts[3].substring(0, lastColon);
-            int targetPort = Integer.parseInt(parts[3].substring(lastColon + 1));
+            // このアプリ以外からの接続を拒否する
+            String expectedToken = SessionCacheManager.getOrCreateAuthToken();
+            if (expectedToken == null || !MessageDigest.isEqual(
+                    expectedToken.getBytes(StandardCharsets.US_ASCII),
+                    parts[1].getBytes(StandardCharsets.US_ASCII))) {
+                return;
+            }
+
+            String sessionId = parts[2];
+            String packageName = parts[3];
+            if (!SessionCacheManager.isSafeName(sessionId) || !SessionCacheManager.isSafeName(packageName)) {
+                return;
+            }
+            int lastColon = parts[4].lastIndexOf(':');
+            if (lastColon <= 0) return;
+            String targetIp = parts[4].substring(0, lastColon);
+            int targetPort = Integer.parseInt(parts[4].substring(lastColon + 1));
+            if (targetPort != 80 && targetPort != 443) return;
 
             if (targetPort == 443) {
                 handleHttpsTunnel(sock, rawIn, rawOut, sessionId, packageName, targetIp, targetPort);
             } else {
-                handleHttpStream(rawIn, rawOut, sessionId, packageName, targetIp, targetPort, false);
+                handleHttpStream(rawIn, rawOut, sessionId, packageName, targetIp, false);
             }
         } catch (Exception ignored) {}
     }
 
     private void handleHttpsTunnel(Socket rawSock, InputStream rawIn, OutputStream rawOut,
                                    String sessionId, String packageName, String targetIp, int targetPort) throws Exception {
-        SSLServerSocketFactory ssf = LocalMitmCertManager.getServerSocketFactory();
+        SSLSocketFactory ssf = LocalMitmCertManager.getSocketFactory();
         if (ssf == null) {
             try (Socket remote = new Socket(targetIp, targetPort)) {
                 pipeBidirectional(rawIn, rawOut, remote.getInputStream(), remote.getOutputStream());
@@ -73,37 +100,41 @@ public class SessionCacheProxyServer {
         sslClient.setUseClientMode(false);
         sslClient.startHandshake();
         handleHttpStream(sslClient.getInputStream(), sslClient.getOutputStream(),
-                sessionId, packageName, targetIp, targetPort, true);
+                sessionId, packageName, targetIp, true);
     }
 
     private void handleHttpStream(InputStream in, OutputStream out,
                                   String sessionId, String packageName,
-                                  String targetIp, int targetPort, boolean isHttps) throws Exception {
+                                  String targetIp, boolean isHttps) throws Exception {
         String requestLine = readLineAscii(in);
         if (requestLine == null || requestLine.isEmpty()) return;
         String[] reqParts = requestLine.split(" ");
         if (reqParts.length < 2) return;
 
-        String method = reqParts[0];
+        String method = reqParts[0].toUpperCase(Locale.US);
         String path = reqParts[1];
         Map<String, String> headers = new LinkedHashMap<>();
         String line;
+        int headerCount = 0;
         while ((line = readLineAscii(in)) != null && !line.isEmpty()) {
+            if (++headerCount > MAX_HEADER_COUNT) return;
             int idx = line.indexOf(':');
             if (idx > 0) {
                 headers.put(line.substring(0, idx).trim(), line.substring(idx + 1).trim());
             }
         }
 
-        String host = headers.getOrDefault("Host", targetIp);
+        String host = getHeader(headers, "Host");
+        if (host == null || host.isEmpty()) host = targetIp;
         String scheme = isHttps ? "https" : "http";
-        String fullUrl = path.startsWith("http") ? path : (scheme + "://" + host + path);
+        String fullUrl = path.startsWith("http://") || path.startsWith("https://")
+                ? path : (scheme + "://" + host + path);
         String normKey = SessionCacheManager.normalizeUrlKey(fullUrl);
-        String rangeHeader = headers.get("Range");
+        String rangeHeader = getHeader(headers, "Range");
 
         File adoptedFile = SessionCacheManager.getAdoptedFile(packageName, normKey);
-        if ("GET".equalsIgnoreCase(method) && adoptedFile.exists() && adoptedFile.length() > 0) {
-            serveLocalFile(adoptedFile, rangeHeader, out);
+        if ("GET".equals(method) && adoptedFile.exists() && adoptedFile.length() > 0) {
+            serveLocalFile(adoptedFile, rangeHeader, normKey, out);
             SessionCacheManager.RequestRecord hitRec = new SessionCacheManager.RequestRecord();
             hitRec.requestId = UUID.randomUUID().toString().substring(0, 8);
             hitRec.sessionId = sessionId;
@@ -119,10 +150,35 @@ public class SessionCacheProxyServer {
         }
 
         HttpURLConnection conn = (HttpURLConnection) new URL(fullUrl).openConnection();
+        // リダイレクトはクライアント自身に処理させる（勝手に追うと別URLの中身を返してしまう）
+        conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        conn.setConnectTimeout(30_000);
+        conn.setReadTimeout(60_000);
         conn.setRequestMethod(method);
         for (Map.Entry<String, String> h : headers.entrySet()) {
-            if (!"Host".equalsIgnoreCase(h.getKey())) {
+            if (!SKIP_REQUEST_HEADERS.contains(h.getKey().toLowerCase(Locale.US))) {
                 conn.setRequestProperty(h.getKey(), h.getValue());
+            }
+        }
+
+        // リクエスト本文（POST/PUT 等）を転送する
+        String contentLengthHeader = getHeader(headers, "Content-Length");
+        String transferEncoding = getHeader(headers, "Transfer-Encoding");
+        if (transferEncoding != null && transferEncoding.toLowerCase(Locale.US).contains("chunked")) {
+            conn.setDoOutput(true);
+            conn.setChunkedStreamingMode(0);
+            try (OutputStream upstream = conn.getOutputStream()) {
+                copyChunkedBody(in, upstream);
+            }
+        } else if (contentLengthHeader != null) {
+            long bodyLen = Long.parseLong(contentLengthHeader.trim());
+            if (bodyLen > 0) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bodyLen);
+                try (OutputStream upstream = conn.getOutputStream()) {
+                    copyExactly(in, upstream, bodyLen);
+                }
             }
         }
 
@@ -131,7 +187,7 @@ public class SessionCacheProxyServer {
         StringBuilder respHeader = new StringBuilder("HTTP/1.1 ").append(code).append(" ").append(msg).append("\r\n");
         for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
             if (entry.getKey() == null) continue;
-            if ("Transfer-Encoding".equalsIgnoreCase(entry.getKey())) continue;
+            if (SKIP_RESPONSE_HEADERS.contains(entry.getKey().toLowerCase(Locale.US))) continue;
             for (String v : entry.getValue()) {
                 respHeader.append(entry.getKey()).append(": ").append(v).append("\r\n");
             }
@@ -139,26 +195,34 @@ public class SessionCacheProxyServer {
         respHeader.append("Connection: close\r\n\r\n");
         out.write(respHeader.toString().getBytes(StandardCharsets.ISO_8859_1));
 
+        // キャッシュ候補（GET の 2xx 全体応答）だけを一時ファイルに保存する
+        boolean cacheable = "GET".equals(method) && code == 200;
         String reqId = UUID.randomUUID().toString().substring(0, 8);
-        File stagingFile = SessionCacheManager.getStagingFile(sessionId, reqId);
+        File stagingFile = cacheable ? SessionCacheManager.getStagingFile(sessionId, reqId) : null;
         long downloaded = 0;
 
-        InputStream serverIn = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+        InputStream serverIn;
+        try {
+            serverIn = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+        } catch (IOException e) {
+            serverIn = null;
+        }
         if (serverIn != null) {
             try (InputStream sIn = serverIn;
-                 FileOutputStream fOut = new FileOutputStream(stagingFile)) {
+                 OutputStream fOut = stagingFile != null ? new FileOutputStream(stagingFile) : null) {
                 byte[] buf = new byte[65536];
                 int n;
                 while ((n = sIn.read(buf)) != -1) {
                     out.write(buf, 0, n);
-                    fOut.write(buf, 0, n);
+                    if (fOut != null) fOut.write(buf, 0, n);
                     downloaded += n;
                 }
                 out.flush();
             }
         }
+        conn.disconnect();
 
-        if ("GET".equalsIgnoreCase(method) && code >= 200 && code < 300 && downloaded > 0) {
+        if (cacheable && downloaded > 0) {
             SessionCacheManager.RequestRecord rec = new SessionCacheManager.RequestRecord();
             rec.requestId = reqId;
             rec.sessionId = sessionId;
@@ -171,22 +235,45 @@ public class SessionCacheProxyServer {
             rec.adopted = false;
             rec.timestamp = System.currentTimeMillis();
             SessionCacheManager.appendRecord(rec);
-        } else {
+        } else if (stagingFile != null) {
             stagingFile.delete();
         }
     }
 
-    private void serveLocalFile(File file, String rangeHeader, OutputStream out) throws Exception {
+    private void serveLocalFile(File file, String rangeHeader, String normKey, OutputStream out) throws Exception {
         long fileLen = file.length();
         long start = 0;
         long end = fileLen - 1;
         boolean isPartial = false;
 
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            isPartial = true;
-            String[] r = rangeHeader.substring(6).split("-");
-            if (!r[0].isEmpty()) start = Long.parseLong(r[0]);
-            if (r.length > 1 && !r[1].isEmpty()) end = Long.parseLong(r[1]);
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && !rangeHeader.contains(",")) {
+            String spec = rangeHeader.substring(6).trim();
+            int dash = spec.indexOf('-');
+            try {
+                if (dash == 0) {
+                    // bytes=-500 → 末尾500バイト
+                    long suffix = Long.parseLong(spec.substring(1));
+                    start = Math.max(0, fileLen - suffix);
+                    isPartial = true;
+                } else if (dash > 0) {
+                    start = Long.parseLong(spec.substring(0, dash));
+                    String endStr = spec.substring(dash + 1);
+                    if (!endStr.isEmpty()) end = Math.min(Long.parseLong(endStr), fileLen - 1);
+                    isPartial = true;
+                }
+            } catch (NumberFormatException ignored) {
+                isPartial = false;
+                start = 0;
+                end = fileLen - 1;
+            }
+            if (isPartial && (start >= fileLen || start > end)) {
+                String resp = "HTTP/1.1 416 Range Not Satisfiable\r\n"
+                        + "Content-Range: bytes */" + fileLen + "\r\n"
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+                out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+                return;
+            }
         }
         long contentLen = (end - start) + 1;
 
@@ -197,6 +284,9 @@ public class SessionCacheProxyServer {
         } else {
             sb.append("HTTP/1.1 200 OK\r\n");
         }
+        String pathOnly = normKey.contains("?") ? normKey.substring(0, normKey.indexOf('?')) : normKey;
+        String contentType = URLConnection.guessContentTypeFromName(pathOnly);
+        sb.append("Content-Type: ").append(contentType != null ? contentType : "application/octet-stream").append("\r\n");
         sb.append("Content-Length: ").append(contentLen).append("\r\n");
         sb.append("Accept-Ranges: bytes\r\n");
         sb.append("Connection: close\r\n\r\n");
@@ -216,12 +306,50 @@ public class SessionCacheProxyServer {
         }
     }
 
+    private static String getHeader(Map<String, String> headers, String name) {
+        for (Map.Entry<String, String> h : headers.entrySet()) {
+            if (h.getKey().equalsIgnoreCase(name)) return h.getValue();
+        }
+        return null;
+    }
+
+    private static void copyExactly(InputStream in, OutputStream out, long len) throws IOException {
+        byte[] buf = new byte[32768];
+        long remain = len;
+        while (remain > 0) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, remain));
+            if (n == -1) throw new EOFException("request body truncated");
+            out.write(buf, 0, n);
+            remain -= n;
+        }
+    }
+
+    /** chunked 形式のリクエスト本文をデコードして転送する（送り直しは HttpURLConnection が chunked で行う） */
+    private void copyChunkedBody(InputStream in, OutputStream out) throws IOException {
+        while (true) {
+            String sizeLine = readLineAscii(in);
+            if (sizeLine == null) throw new EOFException("chunked body truncated");
+            int semi = sizeLine.indexOf(';');
+            String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
+            long size = Long.parseLong(hex, 16);
+            if (size == 0) {
+                // トレーラーを読み捨てる
+                String trailer;
+                while ((trailer = readLineAscii(in)) != null && !trailer.isEmpty()) { }
+                return;
+            }
+            copyExactly(in, out, size);
+            readLineAscii(in); // チャンク末尾の CRLF
+        }
+    }
+
     private String readLineAscii(InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\n') break;
             if (b != '\r') baos.write(b);
+            if (baos.size() > MAX_LINE_LENGTH) throw new IOException("line too long");
         }
         if (b == -1 && baos.size() == 0) return null;
         return baos.toString(StandardCharsets.ISO_8859_1.name());

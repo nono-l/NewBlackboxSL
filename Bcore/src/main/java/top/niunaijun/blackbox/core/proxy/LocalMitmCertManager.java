@@ -31,7 +31,7 @@ import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
-import javax.net.ssl.SSLServerSocketFactory;
+import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.StandardConstants;
@@ -43,15 +43,20 @@ public class LocalMitmCertManager {
     private static final char[] STORE_PASS = "blackbox_mitm".toCharArray();
     private static final String CA_CN = "BlackBox Local Proxy CA";
 
-    private static volatile SSLServerSocketFactory sServerSocketFactory;
+    private static volatile SSLSocketFactory sSocketFactory;
     private static PrivateKey sCaPrivateKey;
     private static X509Certificate sCaCert;
     private static KeyPair sLeafKeyPair;
     private static final Map<String, X509Certificate> sLeafCertCache = new ConcurrentHashMap<>();
 
-    public static synchronized SSLServerSocketFactory getServerSocketFactory() {
-        if (sServerSocketFactory != null) {
-            return sServerSocketFactory;
+    /**
+     * 既に接続済みのソケットをサーバー側TLSで包むためのファクトリ。
+     * SSLServerSocketFactory には既存ソケットを包む API が無いため、
+     * SSLSocketFactory#createSocket(Socket, ...) を使い setUseClientMode(false) で使う。
+     */
+    public static synchronized SSLSocketFactory getSocketFactory() {
+        if (sSocketFactory != null) {
+            return sSocketFactory;
         }
         try {
             initOrLoadRootCa();
@@ -61,8 +66,8 @@ public class LocalMitmCertManager {
 
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(new KeyManager[]{new DynamicSniKeyManager()}, null, new SecureRandom());
-            sServerSocketFactory = ctx.getServerSocketFactory();
-            return sServerSocketFactory;
+            sSocketFactory = ctx.getSocketFactory();
+            return sSocketFactory;
         } catch (Exception e) {
             return null;
         }

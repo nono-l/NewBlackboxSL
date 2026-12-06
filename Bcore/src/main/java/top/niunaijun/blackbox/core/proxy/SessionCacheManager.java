@@ -62,14 +62,58 @@ public class SessionCacheManager {
         }
     }
 
-    private static volatile boolean sProxyEnabled = true;
+    private static final String ENABLED_FLAG_FILE = "proxy_enabled";
+    private static final String TOKEN_FILE = "proxy_token";
+    private static final java.util.regex.Pattern SAFE_NAME =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._-]{1,200}");
 
+    /**
+     * 有効/無効はプロセスをまたいで共有するため、メモリではなくフラグファイルで管理する。
+     * 既定はOFF（フラグファイルが無い状態）。
+     */
     public static boolean isProxyEnabled() {
-        return sProxyEnabled;
+        return new File(getRootDir(), ENABLED_FLAG_FILE).exists();
     }
 
     public static void setProxyEnabled(boolean enabled) {
-        sProxyEnabled = enabled;
+        File flag = new File(getRootDir(), ENABLED_FLAG_FILE);
+        try {
+            if (enabled) {
+                if (!flag.exists()) flag.createNewFile();
+            } else if (flag.exists()) {
+                flag.delete();
+            }
+        } catch (IOException ignored) {}
+    }
+
+    /** ローカルプロキシへの接続を、このアプリ由来のものに限定するための秘密トークン */
+    public static synchronized String getOrCreateAuthToken() {
+        File f = new File(getRootDir(), TOKEN_FILE);
+        try {
+            if (f.exists()) {
+                try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+                    String t = br.readLine();
+                    if (t != null && t.trim().length() >= 32) return t.trim();
+                }
+            }
+            byte[] rnd = new byte[24];
+            new java.security.SecureRandom().nextBytes(rnd);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : rnd) sb.append(String.format("%02x", b));
+            File tmp = new File(getRootDir(), TOKEN_FILE + ".tmp");
+            try (FileWriter fw = new FileWriter(tmp, false)) {
+                fw.write(sb.toString());
+            }
+            if (!tmp.renameTo(f)) return null;
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** パスに使う値（セッションID・パッケージ名）の検証。".." などのパストラバーサルを防ぐ */
+    public static boolean isSafeName(String name) {
+        return name != null && SAFE_NAME.matcher(name).matches() && !name.contains("..");
     }
 
     public static File getRootDir() {
@@ -99,9 +143,11 @@ public class SessionCacheManager {
     public static String normalizeUrlKey(String rawUrl) {
         try {
             URI uri = new URI(rawUrl);
-            String host = uri.getHost() != null ? uri.getHost() : "";
-            String path = uri.getPath() != null ? uri.getPath() : "";
-            return host + path;
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            String path = uri.getRawPath() != null ? uri.getRawPath() : "";
+            String query = uri.getRawQuery();
+            // クエリが違えば別リソースとして扱う（?id=1 と ?id=2 の取り違え防止）
+            return query != null && !query.isEmpty() ? host + path + "?" + query : host + path;
         } catch (Exception e) {
             return rawUrl;
         }
@@ -142,7 +188,8 @@ public class SessionCacheManager {
 
     public static List<RequestRecord> getSessionRequests(String sessionId) {
         List<RequestRecord> list = new ArrayList<>();
-        File logFile = new File(getSessionDir(sessionId), "requests.jsonl");
+        if (!isSafeName(sessionId)) return list;
+        File logFile = new File(new File(getRootDir(), "sessions/" + sessionId), "requests.jsonl");
         if (!logFile.exists()) return list;
         try (BufferedReader br = new BufferedReader(new FileReader(logFile))) {
             String line;

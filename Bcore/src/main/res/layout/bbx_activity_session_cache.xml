@@ -40,7 +40,7 @@
             android:id="@+id/cb_proxy_toggle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:checked="true"
+            android:checked="false"
             android:text="記録ON"
             android:textColor="#E2E8F0"
             android:textSize="12sp" />

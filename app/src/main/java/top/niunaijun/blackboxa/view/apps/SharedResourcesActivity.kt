@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.util.Locale
@@ -75,7 +76,7 @@ class SharedResourcesActivity : AppCompatActivity() {
         val clearButton = Button(this).apply {
             text = "共有リソースを削除"
             setTextColor(Color.RED)
-            setOnClickListener { clearSharedResources() }
+            setOnClickListener { confirmClearSharedResources() }
         }
 
         buttonRow.addView(reloadButton)
@@ -159,6 +160,16 @@ class SharedResourcesActivity : AppCompatActivity() {
                 out.add(child)
             }
         }
+    }
+
+    private fun confirmClearSharedResources() {
+        AlertDialog.Builder(this)
+            .setTitle("共有リソースを削除")
+            .setMessage("$packageNameTarget の全クローンが参照している共有ファイルを削除します。\n" +
+                    "起動中のクローンが異常終了したり、次回起動時にリソースの再ダウンロードが必要になる場合があります。\n\n削除してよろしいですか？")
+            .setPositiveButton("削除") { _, _ -> clearSharedResources() }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun clearSharedResources() {

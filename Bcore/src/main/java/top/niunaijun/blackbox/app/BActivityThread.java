@@ -1348,13 +1348,17 @@ public class BActivityThread extends IBActivityThread.Stub {
         List<ProviderInfo> providers;
         Object info;
     }
-}
 
     private void initSessionCacheProxy(String packageName, int userId) {
+        // 既定はOFF。設定はファイルで共有されるので、管理画面での切り替えがゲストプロセスにも反映される
         if (!SessionCacheManager.isProxyEnabled()) return;
+        String token = SessionCacheManager.getOrCreateAuthToken();
+        if (token == null) return;
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String sessionId = ts + "_" + packageName + "_u" + userId;
-        NativeCore.setSessionInfo(sessionId, packageName, true);
+        NativeCore.setSessionInfo(token, sessionId, packageName, true);
+        // 注意: 証明書検証を無効化するのはプロキシ有効時のみ。
+        // ピン留めや独自TrustManagerを使うアプリはこの設定でもHTTPS通信に失敗する。
         installGuestTrustAllSsl();
     }
 
@@ -1374,4 +1378,4 @@ public class BActivityThread extends IBActivityThread.Stub {
             HttpsURLConnection.setDefaultHostnameVerifier((hostname, session) -> true);
         } catch (Exception ignored) {}
     }
-
+}
